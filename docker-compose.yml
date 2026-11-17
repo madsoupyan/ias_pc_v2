@@ -1,0 +1,178 @@
+networks:
+  redone-network:
+    driver: bridge
+
+volumes:
+  # These three volumes contain production data and were created by the
+  # previous Compose project. Marking them external prevents `compose down -v`
+  # from deleting them and keeps the existing data.
+  influxdb-data:
+    external: true
+    name: redonepeoplecountingv2_influxdb-data
+  redisdata:
+  ftp-data:
+    external: true
+    name: redonepeoplecountingv2_ftp-data
+  backend-data:
+    external: true
+    name: redonepeoplecountingv2_backend-data
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: ias_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - redone-network
+
+  backend-init:
+    build: ./backend
+    image: ias-backend:dev
+    container_name: ias_backend_init
+    restart: "no"
+    user: root
+    entrypoint: ["sh", "-c", "chown -R 10001:10001 /app/data"]
+    volumes:
+      - backend-data:/app/data
+    networks:
+      - redone-network
+
+  backend:
+    build: ./backend
+    image: ias-backend:dev
+    container_name: ias_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - AUTO_CREATE_TABLES=false
+      - DATABASE_URL=sqlite:////app/data/ias.db
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_TOKEN=${INFLUXDB_INIT_ADMIN_TOKEN:-my-super-secret-auth-token}
+      - INFLUX_ORG=${DOCKER_INFLUXDB_INIT_ORG:-camart}
+      - INFLUX_BUCKET=${DOCKER_INFLUXDB_INIT_BUCKET:-people_count}
+      - RATELIMIT_STORAGE_URI=redis://redis:6379/0
+      - MEDIAMTX_API_URL=http://mediamtx:9997
+      - SYNC_MEDIAMTX_ON_START=true
+      - FTP_SHARED_PATH=/app/ftp_data
+      - FLASK_PORT=5000
+    ports:
+      - "127.0.0.1:5000:5000"
+    depends_on:
+      backend-init:
+        condition: service_completed_successfully
+      influxdb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ftp-data:/app/ftp_data:ro
+      - backend-data:/app/data
+    networks:
+      - redone-network
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-}
+        VITE_MEDIAMTX_WEBRTC_URL: ${VITE_MEDIAMTX_WEBRTC_URL:-}
+    image: ias-frontend:dev
+    container_name: ias_frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - redone-network
+
+  influxdb:
+    image: influxdb:2.7
+    container_name: ias_influxdb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=${DOCKER_INFLUXDB_INIT_USERNAME:-admin}
+      - DOCKER_INFLUXDB_INIT_PASSWORD=${DOCKER_INFLUXDB_INIT_PASSWORD:-adminpassword123}
+      - DOCKER_INFLUXDB_INIT_ORG=${DOCKER_INFLUXDB_INIT_ORG:-camart}
+      - DOCKER_INFLUXDB_INIT_BUCKET=${DOCKER_INFLUXDB_INIT_BUCKET:-people_count}
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${DOCKER_INFLUXDB_INIT_ADMIN_TOKEN:-my-super-secret-auth-token}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - redone-network
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.21.1
+    container_name: ias_mediamtx
+    restart: unless-stopped
+    ports:
+      - "1935:1935"
+      - "8554:8554"
+      - "8888:8888"
+      - "8889:8889"
+      - "8189:8189/udp"
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    networks:
+      - redone-network
+
+  ftp-server:
+    image: fauria/vsftpd
+    container_name: ftp_server
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - FTP_USER=${FTP_USER:-camart}
+      - FTP_PASS=${FTP_PASS:-ias1704!}
+      - PASV_MIN_PORT=${FTP_PASV_MIN_PORT:-21000}
+      - PASV_MAX_PORT=${FTP_PASV_MAX_PORT:-21010}
+      - PASV_ADDRESS=${FTP_PASV_ADDRESS:-192.168.0.193}
+      # The backend reads uploaded heatmaps as a non-root user.
+      - FILE_OPEN_MODE=0666
+      - LOCAL_UMASK=022
+    volumes:
+      - ftp-data:/home/vsftpd/${FTP_USER:-camart}

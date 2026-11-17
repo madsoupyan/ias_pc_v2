@@ -1,0 +1,40 @@
+# MediaMTX configuration.
+# The backend uses the control API on :9997 to add/update camera paths.
+api: yes
+apiAddress: :9997
+
+rtsp: yes
+rtspAddress: :8554
+rtmp: yes
+rtmpAddress: :1935
+hls: yes
+hlsAddress: :8888
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigins: ['*']
+# Set this to the LAN address of the Docker host (same value as
+# FTP_PASV_ADDRESS) so browsers can reach the WebRTC UDP port.
+webrtcAdditionalHosts: ['REPLACE_WITH_DOCKER_HOST_LAN_IP']
+
+# Use /sub for the stable 704x576 live view; /main is the full-resolution
+# camera stream and can drop packets on a busy network.
+paths:
+  cam1:
+    source: rtsp://CAMERA_USER:CAMERA_PASSWORD@CAMERA_IP:554/sub
+    rtspTransport: tcp
+
+authMethod: internal
+authInternalUsers:
+  # Public read-only access on the trusted LAN. Restrict with firewall rules.
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+  # Backend control API user. Set MEDIAMTX_API_PASSWORD to the same value.
+  - user: api
+    pass: replace-with-a-long-mediamtx-api-password
+    ips: []
+    permissions:
+      - action: api
+

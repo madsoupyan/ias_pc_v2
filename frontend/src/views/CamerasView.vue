@@ -1,0 +1,600 @@
+<template>
+  <Layout>
+    <div class="page">
+      <header class="hero">
+        <div class="hero__copy">
+          <p class="hero__eyebrow">Home / Cameras</p>
+          <h1>Camera feeds</h1>
+          <p class="hero__summary">Live feeds, heatmaps and latest people-counting snapshots.</p>
+        </div>
+        <div class="hero__meta">
+          <span class="live-indicator">
+            <span class="live-indicator__dot" aria-hidden="true" />
+            LIVE
+          </span>
+          <button class="btn btn--primary" type="button" @click="openAdd">
+            <i class="bi-plus-lg" aria-hidden="true" />
+            Add camera
+          </button>
+        </div>
+      </header>
+
+      <div class="cameras-toolbar">
+        <div class="cameras-toolbar__search">
+          <i class="bi-search" aria-hidden="true" />
+          <input
+            v-model="searchQuery"
+            class="cameras-toolbar__input"
+            type="text"
+            placeholder="Search by camera ID, name, IP or serial number"
+          />
+        </div>
+        <span class="chip chip--neutral">{{ filteredCameras.length }} / {{ cameras.length }} configured</span>
+      </div>
+
+      <div v-if="error" class="alert alert--danger" role="alert">
+        <i class="bi-exclamation-triangle" aria-hidden="true" />
+        <span>{{ error }}</span>
+      </div>
+
+      <div v-if="loading && !cameras.length" class="empty-state">
+        <i class="bi-arrow-repeat" aria-hidden="true" />
+        <span>Loading cameras...</span>
+      </div>
+
+      <div v-else-if="!filteredCameras.length" class="panel">
+        <div class="empty-state">
+          <i class="bi-camera-video-off" aria-hidden="true" />
+          <strong>No cameras found</strong>
+          <span>Add a camera to start receiving people-counting data.</span>
+        </div>
+      </div>
+
+      <div v-else class="camera-list">
+        <article v-for="cam in filteredCameras" :key="cam.id" class="panel camera-card">
+          <header class="camera-card__header">
+            <div class="camera-card__identity">
+              <span class="camera-card__name">{{ cam.name }}</span>
+              <span class="chip chip--neutral">{{ cam.cam_id }}</span>
+              <span class="chip" :class="statusBadgeClass(cam)">{{ cam.status }}</span>
+            </div>
+            <div class="camera-card__actions">
+              <button class="btn btn--secondary btn--small" type="button" @click="openEdit(cam)">
+                <i class="bi-pencil" aria-hidden="true" />
+                Edit
+              </button>
+              <button
+                class="btn btn--danger-ghost btn--small"
+                type="button"
+                title="Delete camera"
+                @click="deleteCamera(cam.cam_id)"
+              >
+                <i class="bi-trash" aria-hidden="true" />
+                Remove
+              </button>
+            </div>
+          </header>
+
+          <div class="camera-card__grid" :class="{ 'camera-card__grid--full': !cam.has_heatmap }">
+            <div class="camera-card__stream">
+              <div class="camera-card__badge">
+                {{ cam.cam_id }} ({{ cam.ip }})
+              </div>
+              <iframe
+                v-if="cam.enabled"
+                :src="webrtcUrl(cam)"
+                scrolling="no"
+                frameborder="0"
+                allowfullscreen
+                class="camera-card__frame"
+              ></iframe>
+              <div v-else class="camera-card__offline">Camera disabled</div>
+            </div>
+
+            <div v-if="cam.has_heatmap" class="camera-card__heatmap">
+              <div class="camera-card__heatmap-main relative">
+                <div class="camera-card__badge camera-card__badge--amber">
+                  {{ cam.name }} HEATMAP
+                </div>
+
+                <img
+                  v-if="heatmapUrls[cam.cam_id]"
+                  :src="heatmapUrls[cam.cam_id]"
+                  alt="Heatmap"
+                  class="camera-card__heatmap-image"
+                  @error="onHeatmapError(cam.cam_id)"
+                />
+                <div v-else class="camera-card__waiting">
+                  Waiting for heatmap snapshot...
+                </div>
+
+                <button
+                  class="camera-card__expand"
+                  type="button"
+                  title="Toggle fullscreen"
+                  @click="toggleFullscreen($event)"
+                >
+                  <i class="bi-arrows-fullscreen" aria-hidden="true" />
+                  Expand
+                </button>
+              </div>
+
+              <div class="camera-card__stats">
+                <div class="stat-tile">
+                  <span class="stat-tile__label">Entry</span>
+                  <strong class="stat-tile__value">{{ cam.entry }}</strong>
+                  <i class="stat-tile__icon bi-box-arrow-in-right" aria-hidden="true" />
+                </div>
+                <div class="stat-tile">
+                  <span class="stat-tile__label">Exit</span>
+                  <strong class="stat-tile__value">{{ cam.exit }}</strong>
+                  <i class="stat-tile__icon bi-box-arrow-right" aria-hidden="true" />
+                </div>
+                <div class="stat-tile">
+                  <span class="stat-tile__label">Occupancy</span>
+                  <strong class="stat-tile__value">{{ cam.occupancy }}</strong>
+                  <i class="stat-tile__icon bi-people" aria-hidden="true" />
+                </div>
+                <div class="stat-tile stat-tile--meta">
+                  <span class="stat-tile__label">Last seen</span>
+                  <span class="stat-tile__meta">{{ formatRelative(cam.last_seen) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="!cam.has_heatmap" class="camera-card__stats camera-card__stats--row">
+            <div class="stat-tile">
+              <span class="stat-tile__label">Entry</span>
+              <strong class="stat-tile__value">{{ cam.entry }}</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-tile__label">Exit</span>
+              <strong class="stat-tile__value">{{ cam.exit }}</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-tile__label">Occupancy</span>
+              <strong class="stat-tile__value">{{ cam.occupancy }}</strong>
+            </div>
+            <div class="stat-tile stat-tile--meta">
+              <span class="stat-tile__label">Last seen</span>
+              <span class="stat-tile__meta">{{ formatRelative(cam.last_seen) }}</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <CameraFormCard
+      v-if="showModal"
+      :camera="editingCamera"
+      @close="closeModal"
+      @saved="onSaved"
+    />
+  </Layout>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import Layout from '../components/Layout.vue'
+import CameraFormCard from '../components/CameraFormCard.vue'
+import { api } from '../lib/api'
+import { formatRelative } from '../lib/format'
+
+const cameras = ref([])
+const searchQuery = ref('')
+const showModal = ref(false)
+const editingCamera = ref(null)
+const heatmapUrls = reactive({})
+const error = ref('')
+const loading = ref(false)
+let refreshTimer = null
+
+const filteredCameras = computed(() => {
+  const query = searchQuery.value.trim().toLowerCase()
+  if (!query) return cameras.value
+  return cameras.value.filter((camera) =>
+    [camera.cam_id, camera.name, camera.ip, camera.device_sn, camera.mac_address]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(query))
+  )
+})
+
+const webrtcBase = computed(() => {
+  const configured = import.meta.env.VITE_MEDIAMTX_WEBRTC_URL
+  if (configured) return configured.replace(/\/+$/, '')
+  // Same-origin proxy avoids mixed-content blocking when the dashboard is
+  // served over HTTPS and keeps the MediaMTX port off the public interface.
+  return `${window.location.origin}/webrtc`
+})
+
+function webrtcUrl(camera) {
+  return `${webrtcBase.value}/${encodeURIComponent(camera.cam_id)}/`
+}
+
+function statusBadgeClass(camera) {
+  if (camera.status === 'online') return 'chip--teal'
+  if (camera.status === 'offline') return 'chip--red'
+  return 'chip--neutral'
+}
+
+function openAdd() {
+  editingCamera.value = null
+  showModal.value = true
+}
+
+function openEdit(camera) {
+  editingCamera.value = camera
+  showModal.value = true
+}
+
+function closeModal() {
+  showModal.value = false
+  editingCamera.value = null
+}
+
+function onSaved() {
+  fetchCameras()
+}
+
+function onHeatmapError(camId) {
+  if (heatmapUrls[camId]) {
+    URL.revokeObjectURL(heatmapUrls[camId])
+    delete heatmapUrls[camId]
+  }
+}
+
+async function refreshHeatmaps() {
+  const targets = cameras.value.filter((camera) => camera.has_heatmap)
+  await Promise.allSettled(
+    targets.map(async (camera) => {
+      try {
+        const blob = await api.blob(
+          `/api/v1/heatmap/${encodeURIComponent(camera.cam_id)}/latest?t=${Date.now()}`
+        )
+        if (blob) {
+          if (heatmapUrls[camera.cam_id]) {
+            URL.revokeObjectURL(heatmapUrls[camera.cam_id])
+          }
+          heatmapUrls[camera.cam_id] = URL.createObjectURL(blob)
+        }
+      } catch (err) {
+        // Keep the previous image; a transient failure should not blank the card.
+      }
+    })
+  )
+
+  for (const key of Object.keys(heatmapUrls)) {
+    if (!cameras.value.some((camera) => camera.cam_id === key)) {
+      URL.revokeObjectURL(heatmapUrls[key])
+      delete heatmapUrls[key]
+    }
+  }
+}
+
+async function fetchCameras() {
+  loading.value = true
+  try {
+    cameras.value = await api.get('/api/v1/cameras')
+    await refreshHeatmaps()
+    error.value = ''
+  } catch (err) {
+    error.value = err.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function deleteCamera(camId) {
+  if (!window.confirm(`Delete camera ${camId}? This also removes its MediaMTX path.`)) return
+  try {
+    await api.delete(`/api/v1/cameras/${encodeURIComponent(camId)}`)
+    await fetchCameras()
+  } catch (err) {
+    error.value = err.message
+  }
+}
+
+function toggleFullscreen(event) {
+  const container = event.currentTarget.closest('.relative')
+  if (!container) return
+
+  if (!document.fullscreenElement) {
+    if (container.requestFullscreen) container.requestFullscreen()
+    else if (container.webkitRequestFullscreen) container.webkitRequestFullscreen()
+  } else if (document.exitFullscreen) {
+    document.exitFullscreen()
+  }
+}
+
+onMounted(() => {
+  fetchCameras()
+  refreshTimer = setInterval(() => {
+    fetchCameras()
+  }, 10000)
+})
+
+onUnmounted(() => {
+  if (refreshTimer) clearInterval(refreshTimer)
+  for (const key of Object.keys(heatmapUrls)) {
+    URL.revokeObjectURL(heatmapUrls[key])
+  }
+})
+</script>
+
+<style scoped>
+.cameras-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.cameras-toolbar__search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 320px;
+  max-width: 560px;
+  padding: 0 12px;
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: var(--text-subtle);
+}
+
+.cameras-toolbar__search i {
+  font-size: 14px;
+}
+
+.cameras-toolbar__input {
+  width: 100%;
+  height: 38px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 13px;
+  outline: none;
+}
+
+.cameras-toolbar__input::placeholder {
+  color: var(--text-subtle);
+}
+
+.camera-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.camera-card {
+  gap: 15px;
+}
+
+.camera-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--border);
+}
+
+.camera-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.camera-card__name {
+  color: var(--text);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.camera-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-card__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 15px;
+  align-items: stretch;
+}
+
+.camera-card__grid--full {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1100px) {
+  .camera-card__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.camera-card__stream {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background-color: #000000;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.camera-card__frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.camera-card__badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 10;
+  padding: 3px 8px;
+  background-color: var(--surface-map-control);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--accent-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+}
+
+.camera-card__badge--amber {
+  color: var(--warning);
+}
+
+.camera-card__offline {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+}
+
+.camera-card__heatmap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 168px);
+  gap: 15px;
+  align-items: stretch;
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .camera-card__heatmap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.camera-card__heatmap-main {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background-color: #000000;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.camera-card__heatmap-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.camera-card__waiting {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-subtle);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 11px;
+}
+
+.camera-card__expand {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  background-color: var(--surface-map-control);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-soft);
+  cursor: pointer;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 11px;
+}
+
+.camera-card__expand:hover {
+  background-color: var(--surface-hover);
+  color: var(--text);
+}
+
+.camera-card__stats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.camera-card__stats--row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.stat-tile {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 13px;
+  box-sizing: border-box;
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.stat-tile__label {
+  color: var(--text-muted);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.stat-tile__value {
+  color: var(--text);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stat-tile__icon {
+  position: absolute;
+  top: 11px;
+  right: 12px;
+  color: var(--accent-text);
+  font-size: 16px;
+}
+
+.stat-tile--meta {
+  justify-content: center;
+}
+
+.stat-tile__meta {
+  color: var(--text-soft);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+</style>
