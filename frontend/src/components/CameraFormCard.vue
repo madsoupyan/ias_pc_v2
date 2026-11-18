@@ -87,7 +87,7 @@
           </div>
         </div>
 
-        <div class="form-grid form-grid--single">
+        <div class="form-grid">
           <div class="field">
             <label class="field__label" for="camera-capacity">Max occupancy capacity</label>
             <input
@@ -99,6 +99,33 @@
               placeholder="0 = not configured"
             />
             <p class="field__hint">Used for the occupancy percentage alert. 0 disables it.</p>
+          </div>
+          <div class="field">
+            <label class="field__label" for="camera-region-count">Active regions count (0 - 4)</label>
+            <select id="camera-region-count" v-model.number="form.region_count" class="field__control">
+              <option :value="0">0 - Disabled</option>
+              <option :value="1">1 Region</option>
+              <option :value="2">2 Regions</option>
+              <option :value="3">3 Regions</option>
+              <option :value="4">4 Regions</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Dynamic region name inputs -->
+        <div v-if="form.region_count > 0" class="field">
+          <span class="field__label">Region Names</span>
+          <div class="form-grid">
+            <div v-for="index in form.region_count" :key="index" class="field">
+              <label class="field__label" :for="`region-name-${index}`">Region {{ index }} Name</label>
+              <input
+                :id="`region-name-${index}`"
+                v-model="form.region_names[index - 1]"
+                class="field__control"
+                type="text"
+                :placeholder="`Region ${index}`"
+              />
+            </div>
           </div>
         </div>
 
@@ -164,9 +191,7 @@ const form = reactive({
   region_names: props.camera?.region_names ? [...props.camera.region_names] : ['', '', '', '']
 })
 
-// Keep region_names in sync with region_count
 watch(() => form.region_count, (newCount) => {
-  // Ensure region_names array matches region_count
   while (form.region_names.length < newCount) {
     form.region_names.push('')
   }
@@ -189,10 +214,10 @@ async function submit() {
     has_heatmap: Boolean(form.has_heatmap),
     enabled: Boolean(form.enabled),
     region_count: Number(form.region_count) || 0,
-    region_names: form.region_names
-      .slice(0, Number(form.region_count))
-      .map((name) => name.trim() || null)
-      .filter((name) => name)
+    region_1_name: form.region_count >= 1 ? (form.region_names[0] || null) : null,
+    region_2_name: form.region_count >= 2 ? (form.region_names[1] || null) : null,
+    region_3_name: form.region_count >= 3 ? (form.region_names[2] || null) : null,
+    region_4_name: form.region_count >= 4 ? (form.region_names[3] || null) : null,
   }
 
   try {

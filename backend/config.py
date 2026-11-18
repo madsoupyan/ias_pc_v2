@@ -93,7 +93,7 @@ class Config:
     MEDIAMTX_RTSP_PATH = os.getenv("MEDIAMTX_RTSP_PATH", "main")
     MEDIAMTX_RTSP_PORT = env_int("MEDIAMTX_RTSP_PORT", 554)
     MEDIAMTX_WEBRTC_PORT = env_int("MEDIAMTX_WEBRTC_PORT", 8889)
-    SYNC_MEDIAMTX_ON_START = env_bool("SYNC_MEDIAMTX_ON_START", False)
+    SYNC_MEDIAMTX_ON_START = env_bool("SYNC_MEDIAMTX_ON_START", True)
 
     # Storage
     FTP_SHARED_PATH = os.getenv("FTP_SHARED_PATH", "/app/ftp_data")

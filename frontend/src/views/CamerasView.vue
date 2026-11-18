@@ -5,7 +5,7 @@
         <div class="hero__copy">
           <p class="hero__eyebrow">Home / Cameras</p>
           <h1>Camera feeds</h1>
-          <p class="hero__summary">Live feeds, heatmaps and latest people-counting snapshots.</p>
+          <p class="hero__summary">Live feeds, heatmaps, regional stats and latest people-counting snapshots.</p>
         </div>
         <div class="hero__meta">
           <span class="live-indicator">
@@ -141,24 +141,48 @@
                 </div>
               </div>
             </div>
+
+            <div v-else class="camera-card__stats camera-card__stats--fill">
+              <div class="stat-tile stat-tile--expanded">
+                <span class="stat-tile__label">Entry</span>
+                <strong class="stat-tile__value">{{ cam.entry }}</strong>
+                <i class="stat-tile__icon bi-box-arrow-in-right" aria-hidden="true" />
+              </div>
+              <div class="stat-tile stat-tile--expanded">
+                <span class="stat-tile__label">Exit</span>
+                <strong class="stat-tile__value">{{ cam.exit }}</strong>
+                <i class="stat-tile__icon bi-box-arrow-right" aria-hidden="true" />
+              </div>
+              <div class="stat-tile stat-tile--expanded">
+                <span class="stat-tile__label">Occupancy</span>
+                <strong class="stat-tile__value">{{ cam.occupancy }}</strong>
+                <i class="stat-tile__icon bi-people" aria-hidden="true" />
+              </div>
+              <div class="stat-tile stat-tile--expanded stat-tile--meta">
+                <span class="stat-tile__label">Last seen</span>
+                <span class="stat-tile__meta">{{ formatRelative(cam.last_seen) }}</span>
+              </div>
+            </div>
           </div>
 
-          <div v-if="!cam.has_heatmap" class="camera-card__stats camera-card__stats--row">
-            <div class="stat-tile">
-              <span class="stat-tile__label">Entry</span>
-              <strong class="stat-tile__value">{{ cam.entry }}</strong>
-            </div>
-            <div class="stat-tile">
-              <span class="stat-tile__label">Exit</span>
-              <strong class="stat-tile__value">{{ cam.exit }}</strong>
-            </div>
-            <div class="stat-tile">
-              <span class="stat-tile__label">Occupancy</span>
-              <strong class="stat-tile__value">{{ cam.occupancy }}</strong>
-            </div>
-            <div class="stat-tile stat-tile--meta">
-              <span class="stat-tile__label">Last seen</span>
-              <span class="stat-tile__meta">{{ formatRelative(cam.last_seen) }}</span>
+          <!-- Regional Counting Section -->
+          <div v-if="cam.region_count > 0" class="regional-section">
+            <h4 class="regional-section__title"><i class="bi-grid-1x2" aria-hidden="true" /> Detection Regions</h4>
+            <div class="regional-grid" :style="`grid-template-columns: repeat(${cam.region_count}, minmax(0, 1fr));`">
+              <div v-for="region in cam.regions" :key="region.index" class="stat-tile region-tile">
+                <span class="stat-tile__label">{{ region.name }}</span>
+                <div class="region-metrics">
+                  <div>
+                    <span class="region-sublabel">People</span>
+                    <strong class="stat-tile__value">{{ region.people ?? '--' }}</strong>
+                  </div>
+                  <div>
+                    <span class="region-sublabel">Dwell Stay</span>
+                    <strong class="stat-tile__value">{{ region.dwell_seconds != null ? region.dwell_seconds + 's' : '--' }}</strong>
+                  </div>
+                </div>
+                <i class="stat-tile__icon bi-pie-chart" aria-hidden="true" />
+              </div>
             </div>
           </div>
         </article>
@@ -203,8 +227,6 @@ const filteredCameras = computed(() => {
 const webrtcBase = computed(() => {
   const configured = import.meta.env.VITE_MEDIAMTX_WEBRTC_URL
   if (configured) return configured.replace(/\/+$/, '')
-  // Same-origin proxy avoids mixed-content blocking when the dashboard is
-  // served over HTTPS and keeps the MediaMTX port off the public interface.
   return `${window.location.origin}/webrtc`
 })
 
@@ -259,7 +281,7 @@ async function refreshHeatmaps() {
           heatmapUrls[camera.cam_id] = URL.createObjectURL(blob)
         }
       } catch (err) {
-        // Keep the previous image; a transient failure should not blank the card.
+        // Keep previous image on transient failure
       }
     })
   )
@@ -370,11 +392,12 @@ onUnmounted(() => {
 .camera-list {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .camera-card {
-  gap: 15px;
+  gap: 12px;
+  padding: 14px 16px;
 }
 
 .camera-card__header {
@@ -382,8 +405,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 15px;
+  gap: 8px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -391,31 +414,27 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 8px;
 }
 
 .camera-card__name {
   color: var(--text);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
 }
 
 .camera-card__actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .camera-card__grid {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: 15px;
+  gap: 12px;
   align-items: stretch;
-}
-
-.camera-card__grid--full {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 @media (max-width: 1100px) {
@@ -443,16 +462,16 @@ onUnmounted(() => {
 
 .camera-card__badge {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  top: 8px;
+  left: 8px;
   z-index: 10;
-  padding: 3px 8px;
+  padding: 2px 6px;
   background-color: var(--surface-map-control);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--accent-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-size: 9px;
 }
 
 .camera-card__badge--amber {
@@ -467,13 +486,13 @@ onUnmounted(() => {
   justify-content: center;
   color: var(--text-muted);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .camera-card__heatmap {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 168px);
-  gap: 15px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 160px);
+  gap: 12px;
   align-items: stretch;
   min-width: 0;
 }
@@ -509,25 +528,25 @@ onUnmounted(() => {
   justify-content: center;
   color: var(--text-subtle);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 11px;
+  font-size: 10px;
 }
 
 .camera-card__expand {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
+  right: 8px;
+  bottom: 8px;
   z-index: 10;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
+  gap: 5px;
+  padding: 4px 8px;
   background-color: var(--surface-map-control);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--text-soft);
   cursor: pointer;
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 11px;
+  font-size: 10px;
 }
 
 .camera-card__expand:hover {
@@ -538,13 +557,24 @@ onUnmounted(() => {
 .camera-card__stats {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
-.camera-card__stats--row {
+.camera-card__stats--fill {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  height: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .camera-card__stats--fill {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
 }
 
 .stat-tile {
@@ -553,19 +583,43 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding: 11px 13px;
+  padding: 9px 11px;
   box-sizing: border-box;
   background-color: var(--surface-raised);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
+}
+
+.stat-tile--expanded {
+  padding: 14px 16px;
+  gap: 6px;
+}
+
+.stat-tile--expanded .stat-tile__label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.stat-tile--expanded .stat-tile__value {
+  font-size: 32px;
+}
+
+.stat-tile--expanded .stat-tile__icon {
+  top: 14px;
+  right: 14px;
+  font-size: 20px;
+}
+
+.stat-tile--expanded .stat-tile__meta {
+  font-size: 13px;
 }
 
 .stat-tile__label {
   color: var(--text-muted);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -574,17 +628,17 @@ onUnmounted(() => {
 .stat-tile__value {
   color: var(--text);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1;
 }
 
 .stat-tile__icon {
   position: absolute;
-  top: 11px;
-  right: 12px;
+  top: 9px;
+  right: 10px;
   color: var(--accent-text);
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .stat-tile--meta {
@@ -594,7 +648,44 @@ onUnmounted(() => {
 .stat-tile__meta {
   color: var(--text-soft);
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 12px;
+  font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+.regional-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.regional-section__title {
+  color: var(--text-soft);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.regional-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.region-tile {
+  padding: 10px;
+}
+
+.region-metrics {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.region-sublabel {
+  display: block;
+  color: var(--text-muted);
+  font-size: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 </style>
