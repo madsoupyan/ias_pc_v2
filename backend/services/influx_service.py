@@ -52,9 +52,6 @@ WINDOW_SECONDS = {
     "30d": 2592000,
 }
 
-# Event-driven cameras may not report for long periods. When a selected range
-# contains no samples, fall back to the latest snapshot within this lookback so
-# occupancy does not incorrectly drop to zero just because the camera is idle.
 SNAPSHOT_LOOKBACK = timedelta(days=30)
 
 
@@ -102,32 +99,7 @@ def _as_float(value):
         return None
 
 
-def _sum_deltas(values):
-    """Sum positive deltas in a cumulative counter.
-
-    A negative delta means the camera counter was reset, so the new value is
-    treated as the count since the reset. The first sample is only a baseline
-    and is not counted as traffic inside the requested window.
-    """
-    total = 0.0
-    previous = None
-    for value in values:
-        if previous is not None:
-            delta = value - previous
-            if delta >= 0:
-                total += delta
-            else:
-                total += value
-        previous = value
-    return total
-
-
 def _sum_deltas_in_range(points, start):
-    """Sum counter deltas whose observation timestamp is inside the range.
-
-    ``points`` includes a lookback sample before ``start`` so the first
-    crossing after the range boundary can be counted against a baseline.
-    """
     total = 0.0
     previous = None
     for timestamp, value in points:
@@ -188,13 +160,6 @@ from(bucket: "{self.bucket}")
 
     @staticmethod
     def _identity(record):
-        """Return a stable camera identity.
-
-        Prefer serial/MAC because old records may not have a cam_id tag, while
-        the display name can change. Never use the per-detection-line tag for
-        aggregation: Milesight sends the same camera-wide counters once per
-        line, so summing lines would double-count traffic.
-        """
         values = record.values
         for key in ("sn", "mac_address", "cam_id", "device"):
             value = values.get(key)
@@ -219,9 +184,6 @@ from(bucket: "{self.bucket}")
                 key = (device, field)
                 series.setdefault(key, []).append((timestamp, value))
 
-        # Collapse duplicate notifications for the same camera/field/time.
-        # Taking the greatest cumulative counter is safe because counters only
-        # increase (apart from an explicit reset).
         for key, points in series.items():
             points.sort(key=lambda item: item[0])
             deduped = []
@@ -281,12 +243,6 @@ from(bucket: "{self.bucket}")
 
     @staticmethod
     def _snapshot_from_series(series, start, stop):
-        """Build range-aware occupancy and traffic snapshots.
-
-        ``occupancy`` is the occupancy at the end of the selected range (with
-        a lookback fallback when the camera has been idle). ``occupancy_peak``
-        and ``occupancy_avg`` describe the samples inside the range.
-        """
         capacity_series = {}
         traffic_series = {}
         for (device, field), points in series.items():
@@ -340,7 +296,6 @@ from(bucket: "{self.bucket}")
             occupancy_values.append(total)
 
         return {
-            # Milesight calls the current number of people inside "capacity".
             "occupancy": int(round(occupancy_end)),
             "occupancy_peak": (
                 int(round(max(occupancy_values))) if occupancy_values else None
@@ -351,7 +306,6 @@ from(bucket: "{self.bucket}")
                 else None
             ),
             "occupancy_samples": len(occupancy_values),
-            # "sum" is total in + out traffic, not occupancy.
             "traffic": int(round(traffic_end)),
         }
 
@@ -363,12 +317,6 @@ from(bucket: "{self.bucket}")
 
     @staticmethod
     def _bucket_time_series(deltas, start, stop, window):
-        """Place counter deltas into a complete, evenly spaced bucket grid.
-
-        Returning zero-valued buckets as well as non-zero ones makes the chart
-        use a real range-length x-axis instead of spreading sparse events
-        evenly across the chart.
-        """
         seconds = WINDOW_SECONDS.get(window, 60)
         span = max(0.0, (stop - start).total_seconds())
         count = max(1, int(span // seconds) + 1)
@@ -384,8 +332,6 @@ from(bucket: "{self.bucket}")
 
         result = []
         for index in range(count):
-            # Label the final partial bucket with the range stop so a crossing
-            # near "now" is not drawn at the start of the previous bucket.
             timestamp = (
                 stop
                 if index == count - 1
@@ -403,14 +349,7 @@ from(bucket: "{self.bucket}")
 
     def _query_time_series(self, start, stop, window):
         fields = ["human_in", "human_out"]
-        # Query a baseline before the range, but do not aggregate raw counter
-        # points away. Event-driven cameras can have very sparse data; a large
-        # aggregate window would otherwise collapse the entire range into one
-        # baseline point and produce an empty trend graph.
         tables = self._query_records(start - SNAPSHOT_LOOKBACK, stop, fields)
-
-        # Keep each camera/field series separate so counter resets and
-        # multiple cameras do not contaminate one another.
         series = self._collect_series(tables, fields)
 
         deltas = []
@@ -453,6 +392,93 @@ from(bucket: "{self.bucket}")
         except Exception as exc:
             logger.exception("InfluxDB write failed")
             raise InfluxServiceError(str(exc))
+
+    def query_dwell_statistics(self, region_id, range_param="24h", start_custom=None, end_custom=None):
+        """Query historical dwell times and calculate mean and percentage distribution buckets."""
+        now = datetime.now(timezone.utc)
+
+        if range_param == "custom":
+            if not start_custom or not end_custom:
+                raise ValueError("Custom range requires start and end")
+            start = start_custom
+            stop = end_custom
+        else:
+            duration = RANGE_DURATIONS.get(range_param)
+            if duration is None:
+                raise ValueError("Invalid range parameter")
+            stop = now
+            start = now - duration
+
+        query = f'''
+from(bucket: "{self.bucket}")
+  |> range({self._range(start, stop)})
+  |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT}")
+  |> filter(fn: (r) => r["region_id"] == "{str(region_id)}")
+  |> filter(fn: (r) => r["_field"] == "dwell_seconds")
+  |> keep(columns: ["_time", "_value", "region_id"])
+  |> sort(columns: ["_time"])
+'''
+        try:
+            tables = self.query_api.query(org=self.org, query=query)
+        except Exception as exc:
+            logger.exception("InfluxDB dwell statistics query failed")
+            raise InfluxServiceError(str(exc))
+
+        dwell_times = []
+        for table in tables:
+            for record in table.records:
+                val = _as_float(record.get_value())
+                if val is not None:
+                    dwell_times.append(val)
+
+        if not dwell_times:
+            return {
+                "region_id": region_id,
+                "range": range_param,
+                "start": start.isoformat(),
+                "stop": stop.isoformat(),
+                "mean_dwell_seconds": 0.0,
+                "total_events": 0,
+                "distribution_percentage": {
+                    "< 15s": 0.0,
+                    "15s - 45s": 0.0,
+                    "45s - 90s": 0.0,
+                    "> 90s": 0.0,
+                }
+            }
+
+        total_events = len(dwell_times)
+        mean_dwell = sum(dwell_times) / total_events
+
+        # Define duration brackets
+        buckets = {
+            "< 15s": 0,
+            "15s - 45s": 0,
+            "45s - 90s": 0,
+            "> 90s": 0,
+        }
+
+        for t in dwell_times:
+            if t < 15:
+                buckets["< 15s"] += 1
+            elif 15 <= t <= 45:
+                buckets["15s - 45s"] += 1
+            elif 45 < t <= 90:
+                buckets["45s - 90s"] += 1
+            else:
+                buckets["> 90s"] += 1
+
+        percentages = {k: round((v / total_events) * 100, 1) for k, v in buckets.items()}
+
+        return {
+            "region_id": region_id,
+            "range": range_param,
+            "start": start.isoformat(),
+            "stop": stop.isoformat(),
+            "mean_dwell_seconds": round(mean_dwell, 1),
+            "total_events": total_events,
+            "distribution_percentage": percentages,
+        }
 
     def query_analytics(self, range_param="1h", start_custom=None, end_custom=None):
         now = datetime.now(timezone.utc)
@@ -499,7 +525,6 @@ from(bucket: "{self.bucket}")
             "totals": {
                 "in": current_in,
                 "out": current["by_field"].get("human_out", 0),
-                # Backwards-compatible "sum" is total in + out traffic.
                 "sum": snapshot["traffic"],
                 "occupancy": snapshot["occupancy"],
                 "occupancy_peak": snapshot["occupancy_peak"],

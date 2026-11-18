@@ -1,4 +1,5 @@
 import logging
+import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -120,17 +121,17 @@ def _parse_region_data(text):
     if not text or not isinstance(text, str):
         return None
     import re
-    match = re.search(r'Region(\d+)\s*(?:ID)?:\s*\d+/(\d+)s|\s*Stay:\s*(\d+)', text)
+    
+    match_stay = re.search(r'Region(\d+)\s+Stay:\s*(\d+)', text, re.IGNORECASE)
+    if match_stay:
+        return int(match_stay.group(1)), int(match_stay.group(2))
+
+    match = re.search(r'Region(\d+)\s*(?:ID)?:\s*\d+/(\d+)s', text)
     if not match:
         match = re.search(r'Region(\d+)\s+(\d+)s', text)
     if match:
         region_id = int(match.group(1))
-        if match.group(2):
-            duration = int(match.group(2))
-        elif match.group(3):
-            duration = int(match.group(3))
-        else:
-            duration = int(match.group(2))
+        duration = int(match.group(2))
         return region_id, duration
     return None
 
@@ -161,9 +162,17 @@ def _process_entry(entry):
 
     camera = _find_camera(device, sn, mac)
 
-    # Process regional people counting data
     length_stay = _clean(_pick(data, ["lengthstay"]))
     stay = _clean(_pick(data, ["stay"]))
+
+    tags = {
+        "device": device or "",
+        "sn": sn or "",
+        "mac_address": mac or "",
+        "line_number": line,
+    }
+    if camera:
+        tags["cam_id"] = camera.cam_id
 
     if camera and (length_stay or stay):
         region_data = None
@@ -189,14 +198,20 @@ def _process_entry(entry):
                 current = getattr(camera, people_field) or 0
                 setattr(camera, people_field, current + 1)
 
-    tags = {
-        "device": device or "",
-        "sn": sn or "",
-        "mac_address": mac or "",
-        "line_number": line,
-    }
-    if camera:
-        tags["cam_id"] = camera.cam_id
+            db.session.add(camera)
+            db.session.commit()
+
+            # Persist dwell time metric into InfluxDB time-series storage
+            dwell_tags = tags.copy()
+            dwell_tags["region_id"] = str(region_id)
+            region_fields = {
+                "dwell_seconds": float(dwell_seconds),
+                "person_count": 1.0
+            }
+            try:
+                influx_service.write_people_count(dwell_tags, region_fields, timestamp=event_time)
+            except Exception:
+                logger.exception("Failed to write regional dwell to InfluxDB")
 
     fields = {}
     if human_in is not None:
@@ -208,33 +223,22 @@ def _process_entry(entry):
     if human_sum is not None:
         fields["human_sum"] = human_sum
 
-    # Check if payload contains any people-counting fields
-    # Check if payload contains any people-counting fields
-    if not fields:
-        # Check if payload contains regional people-counting data
-        if not (length_stay or stay):
-            raise ValueError("Payload does not contain any people-counting fields")
+    if not fields and not length_stay and not stay:
+        raise ValueError("Payload does not contain any people-counting or regional fields")
 
-    # Process regional people-counting data for InfluxDB if no traditional fields
-    if not fields and (length_stay or stay) and camera:
-        # Create minimal fields for regional data processing
-        region_fields = {}
-        # We can add regional-specific fields here if needed
-        influx_service.write_people_count(tags, region_fields, timestamp=event_time)
-    else:
-        influx_service.write_people_count(tags, fields, timestamp=event_time)
+    if fields:
+        try:
+            influx_service.write_people_count(tags, fields, timestamp=event_time)
+        except Exception:
+            logger.exception("Failed to write to InfluxDB for payload")
 
     if camera:
         if sn and not camera.device_sn:
             camera.device_sn = sn
         if mac and not camera.mac_address:
             camera.mac_address = mac
-
-    if camera:
-        if sn and not camera.device_sn:
-            camera.device_sn = sn
-        if mac and not camera.mac_address:
-            camera.mac_address = mac
+        db.session.add(camera)
+        db.session.commit()
 
     return {
         "camera": camera,
@@ -296,64 +300,41 @@ def _update_cameras(results):
         camera = aggregate["camera"]
         had_data = camera.last_seen is not None
 
-        entry = (
-            int(round(aggregate["entry"]))
-            if aggregate["entry"] is not None
-            else (camera.entry or 0)
-        )
-        exit_count = (
-            int(round(aggregate["exit"]))
-            if aggregate["exit"] is not None
-            else (camera.exit or 0)
-        )
-        occupancy = (
-            int(round(aggregate["occupancy"]))
-            if aggregate["occupancy"] is not None
-            else (camera.occupancy or 0)
-        )
+        if aggregate["entry"] is not None:
+            entry = int(round(aggregate["entry"]))
+            delta_in = _delta(camera.entry or 0, entry, had_data)
+            camera.entry = entry
+            if delta_in > 0:
+                db.session.add(
+                    Event(
+                        camera_id=camera.id,
+                        cam_id=camera.cam_id,
+                        event_type="entry",
+                        count=delta_in,
+                        message=f"{camera.name}: {delta_in} {'person' if delta_in == 1 else 'people'} entered",
+                    )
+                )
 
-        delta_in = (
-            _delta(camera.entry or 0, entry, had_data)
-            if aggregate["entry"] is not None
-            else 0
-        )
-        delta_out = (
-            _delta(camera.exit or 0, exit_count, had_data)
-            if aggregate["exit"] is not None
-            else 0
-        )
+        if aggregate["exit"] is not None:
+            exit_count = int(round(aggregate["exit"]))
+            delta_out = _delta(camera.exit or 0, exit_count, had_data)
+            camera.exit = exit_count
+            if delta_out > 0:
+                db.session.add(
+                    Event(
+                        camera_id=camera.id,
+                        cam_id=camera.cam_id,
+                        event_type="exit",
+                        count=delta_out,
+                        message=f"{camera.name}: {delta_out} {'person' if delta_out == 1 else 'people'} exited",
+                    )
+                )
 
-        camera.entry = entry
-        camera.exit = exit_count
-        camera.occupancy = occupancy
+        if aggregate["occupancy"] is not None:
+            camera.occupancy = int(round(aggregate["occupancy"]))
+
         camera.last_seen = datetime.utcnow()
-
-        if delta_in > 0:
-            db.session.add(
-                Event(
-                    camera_id=camera.id,
-                    cam_id=camera.cam_id,
-                    event_type="entry",
-                    count=delta_in,
-                    message=(
-                        f"{camera.name}: {delta_in} "
-                        f"{'person' if delta_in == 1 else 'people'} entered"
-                    ),
-                )
-            )
-        if delta_out > 0:
-            db.session.add(
-                Event(
-                    camera_id=camera.id,
-                    cam_id=camera.cam_id,
-                    event_type="exit",
-                    count=delta_out,
-                    message=(
-                        f"{camera.name}: {delta_out} "
-                        f"{'person' if delta_out == 1 else 'people'} exited"
-                    ),
-                )
-            )
+        db.session.add(camera)
 
     db.session.commit()
 
@@ -362,8 +343,9 @@ def _update_cameras(results):
 @limiter.limit(lambda: current_app.config.get("INGEST_RATE_LIMIT", "240 per minute"))
 @require_ingest_token
 def ingest_people_count():
-    data = request.get_json(silent=True)
+    data = request.get_json(silent=True, force=True)
     if not isinstance(data, dict):
+        logger.warning("Received invalid JSON payload from IP: %s", request.remote_addr)
         return jsonify({"error": "invalid_json", "message": "A JSON object is required"}), 400
 
     entries = _payload_entries(data)
@@ -372,6 +354,7 @@ def ingest_people_count():
         for entry in entries:
             results.append(_process_entry(entry))
     except ValueError as exc:
+        logger.warning("Validation error processing payload: %s", exc)
         return jsonify({"error": "invalid_request", "message": str(exc)}), 400
     except InfluxServiceError:
         return (

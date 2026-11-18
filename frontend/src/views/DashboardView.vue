@@ -192,6 +192,25 @@
       </section>
     </div>
 
+    <!-- Live Event Toast Notification -->
+    <transition name="toast-slide">
+      <div v-if="toastNotification" class="dashboard-toast" role="status">
+        <div class="dashboard-toast__icon">
+          <i :class="toastNotification.type === 'entry' ? 'bi-box-arrow-in-right' : 'bi-box-arrow-right'" aria-hidden="true" />
+        </div>
+        <div class="dashboard-toast__content">
+          <span class="dashboard-toast__title">New event recorded</span>
+          <span class="dashboard-toast__message">{{ toastNotification.message }}</span>
+        </div>
+        <span class="chip" :class="toastNotification.type === 'entry' ? 'chip--teal' : 'chip--blue'">
+          {{ toastNotification.type.toUpperCase() }}
+        </span>
+        <button class="dashboard-toast__close" type="button" @click="toastNotification = null">
+          <i class="bi-x" aria-hidden="true" />
+        </button>
+      </div>
+    </transition>
+
     <ReportCard v-if="showReportModal" @close="showReportModal = false" />
   </Layout>
 </template>
@@ -235,6 +254,12 @@ const settings = ref({ occupancy_threshold: 80, refresh_interval_seconds: 15 })
 const error = ref('')
 const loading = ref(false)
 const lastUpdated = ref('never')
+
+// Toast notification state
+const toastNotification = ref(null)
+const lastKnownEventId = ref(null)
+let toastTimer = null
+
 let refreshTimer = null
 let currentInterval = 0
 let analyticsRequestId = 0
@@ -322,7 +347,26 @@ async function fetchCameras() {
 
 async function fetchEvents() {
   const data = await api.get('/api/v1/events?limit=5')
-  events.value = data.events || []
+  const newEvents = data.events || []
+  
+  if (newEvents.length > 0) {
+    const topEvent = newEvents[0]
+    // If we have a previous recorded top event ID and a newer ID comes in, trigger toast notification
+    if (lastKnownEventId.value !== null && topEvent.id > lastKnownEventId.value) {
+      triggerToast(topEvent)
+    }
+    lastKnownEventId.value = topEvent.id
+  }
+  
+  events.value = newEvents
+}
+
+function triggerToast(eventItem) {
+  toastNotification.value = eventItem
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toastNotification.value = null
+  }, 5000)
 }
 
 async function fetchHealth() {
@@ -471,6 +515,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (refreshTimer) clearInterval(refreshTimer)
+  if (toastTimer) clearTimeout(toastTimer)
   if (chartInstance) chartInstance.destroy()
   chartInstance = null
 })
@@ -635,5 +680,87 @@ onUnmounted(() => {
   font-family: 'Space Grotesk', sans-serif;
   font-size: 13px;
   line-height: 1.45;
+}
+
+/* Toast Notification Styles (Top-Center) */
+.dashboard-toast {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 450px;
+  width: 90%;
+  padding: 14px 18px;
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+}
+
+.dashboard-toast__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--accent-text);
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.dashboard-toast__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dashboard-toast__title {
+  color: var(--text);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dashboard-toast__message {
+  color: var(--text-soft);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-toast__close {
+  background: transparent;
+  border: 0;
+  color: var(--text-subtle);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+}
+
+.dashboard-toast__close:hover {
+  color: var(--text);
+}
+
+.toast-slide-enter-active,
+.toast-slide-leave-active {
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast-slide-enter-from,
+.toast-slide-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -20px);
 }
 </style>

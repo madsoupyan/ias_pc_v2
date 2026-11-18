@@ -165,9 +165,9 @@
             </div>
           </div>
 
-          <!-- Regional Counting Section -->
+          <!-- Regional Counting & Dwell Analytics Section -->
           <div v-if="cam.region_count > 0" class="regional-section">
-            <h4 class="regional-section__title"><i class="bi-grid-1x2" aria-hidden="true" /> Detection Regions</h4>
+            <h4 class="regional-section__title"><i class="bi-grid-1x2" aria-hidden="true" /> Detection Regions & Dwell Analytics</h4>
             <div class="regional-grid" :style="`grid-template-columns: repeat(${cam.region_count}, minmax(0, 1fr));`">
               <div v-for="region in cam.regions" :key="region.index" class="stat-tile region-tile">
                 <span class="stat-tile__label">{{ region.name }}</span>
@@ -177,10 +177,32 @@
                     <strong class="stat-tile__value">{{ region.people ?? '--' }}</strong>
                   </div>
                   <div>
-                    <span class="region-sublabel">Dwell Stay</span>
+                    <span class="region-sublabel">Latest Dwell</span>
                     <strong class="stat-tile__value">{{ region.dwell_seconds != null ? region.dwell_seconds + 's' : '--' }}</strong>
                   </div>
+                  <div>
+                    <span class="region-sublabel">Mean Dwell</span>
+                    <strong class="stat-tile__value accent-text">{{ getStat(cam.cam_id, region.index).mean_dwell_seconds }}s</strong>
+                  </div>
                 </div>
+
+                <!-- Percentage Distribution Breakdown -->
+                <div class="dwell-distribution" v-if="getStat(cam.cam_id, region.index).total_events > 0">
+                  <span class="region-sublabel mt-2">Dwell Distribution ({{ getStat(cam.cam_id, region.index).total_events }} samples)</span>
+                  <div class="distribution-bars">
+                    <div 
+                      v-for="(pct, bracket) in getStat(cam.cam_id, region.index).distribution_percentage" 
+                      :key="bracket" 
+                      class="distribution-item"
+                    >
+                      <span class="bracket-label">{{ bracket }}:</span> <strong>{{ pct }}%</strong>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="dwell-distribution">
+                  <span class="region-sublabel mt-2">No historical dwell samples yet</span>
+                </div>
+
                 <i class="stat-tile__icon bi-pie-chart" aria-hidden="true" />
               </div>
             </div>
@@ -206,6 +228,7 @@ import { api } from '../lib/api'
 import { formatRelative } from '../lib/format'
 
 const cameras = ref([])
+const regionStatsMap = reactive({}) // Stores analytics stats keyed by "camId_regionIndex"
 const searchQuery = ref('')
 const showModal = ref(false)
 const editingCamera = ref(null)
@@ -238,6 +261,30 @@ function statusBadgeClass(camera) {
   if (camera.status === 'online') return 'chip--teal'
   if (camera.status === 'offline') return 'chip--red'
   return 'chip--neutral'
+}
+
+function getStat(camId, regionIndex) {
+  const key = `${camId}_${regionIndex}`
+  return regionStatsMap[key] || {
+    mean_dwell_seconds: 0.0,
+    total_events: 0,
+    distribution_percentage: { "< 15s": 0, "15s - 45s": 0, "45s - 90s": 0, "> 90s": 0 }
+  }
+}
+
+async function fetchRegionStatsForCameras() {
+  for (const cam of cameras.value) {
+    if (cam.region_count > 0) {
+      for (let i = 1; i <= cam.region_count; i++) {
+        try {
+          const stats = await api.get(`/api/v1/cameras/${encodeURIComponent(cam.cam_id)}/regions/${i}/stats?range=24h`)
+          regionStatsMap[`${cam.cam_id}_${i}`] = stats
+        } catch (err) {
+          // Keep default empty values on transient error
+        }
+      }
+    }
+  }
 }
 
 function openAdd() {
@@ -299,6 +346,7 @@ async function fetchCameras() {
   try {
     cameras.value = await api.get('/api/v1/cameras')
     await refreshHeatmaps()
+    await fetchRegionStatsForCameras()
     error.value = ''
   } catch (err) {
     error.value = err.message
@@ -633,6 +681,10 @@ onUnmounted(() => {
   line-height: 1;
 }
 
+.accent-text {
+  color: var(--accent-text, #38bdf8);
+}
+
 .stat-tile__icon {
   position: absolute;
   top: 9px;
@@ -672,13 +724,20 @@ onUnmounted(() => {
 }
 
 .region-tile {
-  padding: 10px;
+  padding: 12px;
 }
 
 .region-metrics {
-  display: flex;
-  gap: 12px;
-  margin-top: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+@media (max-width: 700px) {
+  .region-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .region-sublabel {
@@ -687,5 +746,36 @@ onUnmounted(() => {
   font-size: 8px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  margin-bottom: 2px;
+}
+
+.dwell-distribution {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.distribution-bars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.distribution-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-family: 'Space Grotesk', sans-serif;
+}
+
+.bracket-label {
+  color: var(--text-subtle);
+}
+
+.mt-2 {
+  margin-top: 6px;
 }
 </style>

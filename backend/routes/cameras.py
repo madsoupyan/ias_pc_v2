@@ -7,6 +7,7 @@ from sqlalchemy import or_
 from extensions import db
 from models import Camera
 from services.mediamtx_service import mediamtx_service
+from services.influx_service import influx_service  # <-- Added import
 from utils.auth import admin_required
 from utils.validation import (
     clean_string,
@@ -31,6 +32,25 @@ def _next_cam_id():
 
 def _next_asset_no():
     return f"Asset no. {Camera.query.count() + 1:02d}"
+
+
+def _serialize_camera(camera):
+    data = camera.to_dict() if hasattr(camera, "to_dict") else {}
+    
+    region_count = getattr(camera, "region_count", 0) or 0
+    regions = []
+    for i in range(1, min(region_count + 1, 5)):
+        name = getattr(camera, f"region_{i}_name", None) or f"Region {i}"
+        people = getattr(camera, f"region_{i}_people", None)
+        dwell_seconds = getattr(camera, f"region_{i}_dwell", None)
+        regions.append({
+            "index": i,
+            "name": name,
+            "people": people,
+            "dwell_seconds": dwell_seconds
+        })
+    data["regions"] = regions
+    return data
 
 
 def _validate_payload(data, camera=None):
@@ -73,7 +93,6 @@ def _validate_payload(data, camera=None):
             raise ValueError("Max occupancy capacity must be between 0 and 1000000")
         values["capacity"] = capacity
 
-    # Validate region configuration fields (optional)
     if "region_count" in data:
         region_count = parse_int(data.get("region_count"), None, 0, 4)
         if region_count is None:
@@ -84,7 +103,6 @@ def _validate_payload(data, camera=None):
         raw_names = data.get("region_names")
         if not isinstance(raw_names, list):
             raise ValueError("Region names must be a list")
-        # Map region names to individual fields (region_1_name, region_2_name, etc.)
         for index, name in enumerate(raw_names[:4], 1):
             if name:
                 values[f"region_{index}_name"] = clean_string(name, 80)
@@ -117,7 +135,7 @@ def get_cameras():
             )
         )
     cameras = query.order_by(Camera.name.asc()).all()
-    return jsonify([camera.to_dict() for camera in cameras]), 200
+    return jsonify([_serialize_camera(camera) for camera in cameras]), 200
 
 
 @cameras_bp.route("/cameras/<string:cam_id>", methods=["GET"])
@@ -126,7 +144,24 @@ def get_camera(cam_id):
     camera = Camera.query.filter_by(cam_id=cam_id).first()
     if not camera:
         return jsonify({"error": "not_found", "message": "Camera not found"}), 404
-    return jsonify(camera.to_dict()), 200
+    return jsonify(_serialize_camera(camera)), 200
+
+
+# --- NEW ENDPOINT FOR REGIONAL DWELL ANALYTICS ---
+@cameras_bp.route("/cameras/<string:cam_id>/regions/<int:region_id>/stats", methods=["GET"])
+@jwt_required()
+def camera_region_stats(cam_id, region_id):
+    camera = Camera.query.filter_by(cam_id=cam_id).first()
+    if not camera:
+        return jsonify({"error": "not_found", "message": "Camera not found"}), 404
+    
+    range_param = request.args.get("range", "24h")
+    try:
+        stats = influx_service.query_dwell_statistics(region_id=region_id, range_param=range_param)
+    except Exception as exc:
+        return jsonify({"error": "analytics_error", "message": str(exc)}), 500
+    
+    return jsonify(stats), 200
 
 
 @cameras_bp.route("/cameras", methods=["POST"])
@@ -171,7 +206,7 @@ def add_camera():
         if not ok:
             warning = message
 
-    payload = {"message": "Camera added successfully", "camera": camera.to_dict()}
+    payload = {"message": "Camera added successfully", "camera": _serialize_camera(camera)}
     if warning:
         payload["warning"] = f"Camera saved, but MediaMTX path was not created: {warning}"
     return jsonify(payload), 201
@@ -221,7 +256,7 @@ def update_camera(cam_id):
     else:
         mediamtx_service.remove_path(camera.cam_id)
 
-    payload = {"message": "Camera updated successfully", "camera": camera.to_dict()}
+    payload = {"message": "Camera updated successfully", "camera": _serialize_camera(camera)}
     if warning:
         payload["warning"] = f"Camera saved, but MediaMTX path was not updated: {warning}"
     return jsonify(payload), 200
